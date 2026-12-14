@@ -80,6 +80,10 @@ uint32_t ultimaAnimacion = 0;
 
 uint8_t cantidadPuntos = 0;
 
+uint8_t indiceCerrado = 0;
+uint8_t medioCerrado  = 0;
+uint8_t anularCerrado = 0;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -217,40 +221,48 @@ int main(void)
 	          tramaAngulos[indiceAngulos] = '\0';
 	          indiceAngulos = 0;
 
+
 	          if (tramaAngulos[0] == 'M' &&
 	              tramaAngulos[1] == ',')
 	          {
+	              // Buscar las cinco comas restantes
 	              char *coma1 = strchr(tramaAngulos + 2, ',');
+	              char *coma2 = coma1 ? strchr(coma1 + 1, ',') : NULL;
+	              char *coma3 = coma2 ? strchr(coma2 + 1, ',') : NULL;
+	              char *coma4 = coma3 ? strchr(coma3 + 1, ',') : NULL;
+	              char *coma5 = coma4 ? strchr(coma4 + 1, ',') : NULL;
 
-	              if (coma1 != NULL)
+	              // Procesar solamente tramas completas
+	              if (coma1 && coma2 && coma3 && coma4 && coma5)
 	              {
-	                  char *coma2 = strchr(coma1 + 1, ',');
+	                  // Angulos del MPU6050
+	                  angX = atoi(tramaAngulos + 2);
+	                  angY = atoi(coma1 + 1);
+	                  angZ = atoi(coma2 + 1);
 
-	                  if (coma2 != NULL)
+	                  // Estados de los sensores flex
+	                  indiceCerrado = atoi(coma3 + 1);
+	                  medioCerrado  = atoi(coma4 + 1);
+	                  anularCerrado = atoi(coma5 + 1);
+
+	                  angulosRecibidos = 1;
+	                  ultimoDatoValido = HAL_GetTick();
+
+	                  // Mensaje cuando se establece la comunicacion
+	                  if (estadoPantalla == 0 || estadoPantalla == 3)
 	                  {
-	                      angX = atoi(tramaAngulos + 2);
-	                      angY = atoi(coma1 + 1);
-	                      angZ = atoi(coma2 + 1);
+	                      estadoPantalla = 1;
+	                      inicioMensaje = HAL_GetTick();
 
-	                      angulosRecibidos = 1;
+	                      LCD_I2C_SetCursor(0, 0);
+	                      LCD_I2C_Print("Conexion        ");
 
-	                      ultimoDatoValido = HAL_GetTick();
-
-	                      if (estadoPantalla == 0 || estadoPantalla == 3)
-	                      {
-	                          estadoPantalla = 1;
-	                          inicioMensaje = HAL_GetTick();
-
-	                          LCD_I2C_SetCursor(0, 0);
-	                          LCD_I2C_Print("    Conexion    ");
-
-	                          LCD_I2C_SetCursor(1, 0);
-	                          LCD_I2C_Print("  establecida!  ");
-	                      }
-
+	                      LCD_I2C_SetCursor(1, 0);
+	                      LCD_I2C_Print("establecida!    ");
 	                  }
 	              }
 	          }
+
 	      }
 	      else if (dato != '\r')
 	      {
@@ -308,6 +320,7 @@ int main(void)
 	      LCD_I2C_Print("Reconectando... ");
 	  }
 
+
 	  if (angulosRecibidos && estadoPantalla == 2 &&
 	      HAL_GetTick() - ultimaPantalla >= 200)
 	  {
@@ -315,20 +328,26 @@ int main(void)
 
 	      char linea[17];
 
-	      // Primera fila: X e Y
+	      // Primera fila: angulos X e Y
 	      snprintf(linea, sizeof(linea),
-	               "X:%4d Y:%4d   ", angX, angY);
+	               "X:%4d Y:%4d   ",
+	               angX, angY);
 
 	      LCD_I2C_SetCursor(0, 0);
 	      LCD_I2C_Print(linea);
 
-	      // Segunda fila: Z
+	      // Segunda fila: angulo Z y sensores flex
 	      snprintf(linea, sizeof(linea),
-	               "Z:%6d        ", angZ);
+	               "Z:%4d I%d M%d A%d ",
+	               angZ,
+	               indiceCerrado,
+	               medioCerrado,
+	               anularCerrado);
 
 	      LCD_I2C_SetCursor(1, 0);
 	      LCD_I2C_Print(linea);
 	  }
+
 
 
 
