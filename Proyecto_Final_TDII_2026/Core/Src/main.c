@@ -38,6 +38,34 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 
+/* Parametros de control del brazo */
+
+// Tiempos
+#define PERIODO_CONTROL_MS       50
+#define TIEMPO_SIN_DATOS_MS     500
+
+// Inclinacion de la mano
+#define UMBRAL_INCLINACION       20
+#define UMBRAL_RAPIDO_XY        40
+#define MARGEN_EJES              8
+
+// Control del eje Z
+#define MARGEN_INCLINACION_Z     30
+#define UMBRAL_Z_LENTO          25 				/* Sensibilidad  */
+#define UMBRAL_Z_RAPIDO         60
+
+// Velocidad de los servomotores
+#define PASO_BASE                1
+#define PASO_HOMBRO              1
+#define PASO_CODO_LENTO          1
+#define PASO_CODO_RAPIDO         2
+#define PASO_Z_LENTO             2
+#define PASO_Z_RAPIDO            3
+
+/* Posiciones de la pinza */
+#define PINZA_CERRADA  62.0f
+#define PINZA_ABIERTA 170.0f
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -92,13 +120,17 @@ uint8_t anularCerrado = 0;
 Servo_t servoBase;
 Servo_t servoHombro;
 Servo_t servoCodo;
-Servo_t servoMuneca;
+Servo_t servoMuñeca;
 Servo_t servoPinza;
 
-/* Variables para la primera prueba */
-uint32_t inicioPruebaServo = 0;
-uint8_t pruebaServoRealizada = 0;
+/* Posiciones de las articulaciones */
+int posicionBase = 90;
+int posicionHombro = 180;
+int posicionCodo = 180;
+int posicionMuñeca = 0;
 
+/* Variables para el control del brazo */
+uint32_t ultimoControl = 0;
 
 /* USER CODE END PV */
 
@@ -118,6 +150,123 @@ static void MX_TIM4_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+
+/* Limitar el recorrido de un servomotor */
+static int LimitarAngulo(int angulo, int minimo, int maximo)
+{
+    if (angulo < minimo)
+        return minimo;
+
+    if (angulo > maximo)
+        return maximo;
+
+    return angulo;
+}
+
+/* Calcular la velocidad segun la inclinacion */
+static int CalcularPaso(int angulo)
+{
+    if (angulo > UMBRAL_RAPIDO_XY)
+        return PASO_CODO_RAPIDO;
+
+    if (angulo > UMBRAL_INCLINACION)
+        return PASO_CODO_LENTO;
+
+    if (angulo < -UMBRAL_RAPIDO_XY)
+        return -PASO_CODO_RAPIDO;
+
+    if (angulo < -UMBRAL_INCLINACION)
+        return -PASO_CODO_LENTO;
+
+    return 0;
+}
+
+
+/* Procesamiento de los datos y control del brazo */
+static void ControlarBrazo(void)
+{
+    uint32_t ahora = HAL_GetTick();
+
+    /* Actualizar cada 50 ms */
+    if (ahora - ultimoControl < PERIODO_CONTROL_MS)
+        return;
+
+    ultimoControl = ahora;
+
+    /* Detener el control si no llegan datos */
+    if (!angulosRecibidos ||
+        ahora - ultimoDatoValido > TIEMPO_SIN_DATOS_MS)
+    {
+        return;
+    }
+
+    /* Control de la base con indice y medio */
+    if (indiceCerrado && !medioCerrado)
+        posicionBase -= PASO_BASE;
+
+    else if (medioCerrado && !indiceCerrado)
+        posicionBase += PASO_BASE;
+
+    /* Hombro y codo: seleccionar el eje predominante */
+    int absolutoX = abs(angX);
+    int absolutoY = abs(angY);
+
+    if (absolutoX > UMBRAL_INCLINACION &&
+        absolutoX >= absolutoY + MARGEN_EJES)
+    {
+        posicionCodo -= CalcularPaso(angX);
+    }
+
+    else if (absolutoY > UMBRAL_INCLINACION &&
+             absolutoY >= absolutoX + MARGEN_EJES)
+    {
+        if (angY > UMBRAL_INCLINACION)
+            posicionHombro -= PASO_HOMBRO;
+        else if (angY < -UMBRAL_INCLINACION)
+            posicionHombro += PASO_HOMBRO;
+    }
+
+
+
+    /* Control de la muñeca mediante el giro Z */
+    if (abs(angX) <= MARGEN_INCLINACION_Z &&
+        abs(angY) <= MARGEN_INCLINACION_Z)
+    {
+        if (angZ >= UMBRAL_Z_RAPIDO)
+            posicionMuñeca += PASO_Z_RAPIDO;
+
+        else if (angZ >= UMBRAL_Z_LENTO)
+            posicionMuñeca += PASO_Z_LENTO;
+
+        else if (angZ <= -UMBRAL_Z_RAPIDO)
+            posicionMuñeca -= PASO_Z_RAPIDO;
+
+        else if (angZ <= -UMBRAL_Z_LENTO)
+            posicionMuñeca -= PASO_Z_LENTO;
+    }
+
+
+    /* Limitar los movimientos */
+    posicionBase = LimitarAngulo(posicionBase, 0, 180);
+    posicionHombro = LimitarAngulo(posicionHombro, 0, 180);
+    posicionCodo = LimitarAngulo(posicionCodo, 0, 180);
+    posicionMuñeca = LimitarAngulo(posicionMuñeca, 0, 180);
+
+
+    /* Actualizar las posiciones de los servos */
+    SERVO_SetAngle(&servoBase, posicionBase);
+    SERVO_SetAngle(&servoHombro, posicionHombro);
+    SERVO_SetAngle(&servoCodo, posicionCodo);
+    SERVO_SetAngle(&servoMuñeca, posicionMuñeca);
+
+
+    /* Pinza: abrir o cerrar con el anular */
+    if (anularCerrado)
+        SERVO_SetAngle(&servoPinza, PINZA_CERRADA);
+    else
+        SERVO_SetAngle(&servoPinza, PINZA_ABIERTA);
+
+}
 
 /* USER CODE END 0 */
 
@@ -172,32 +321,6 @@ int main(void)
                     sizeof(mensaje) - 1,
                     100);
 
-  char mensajeLCD[60];
-
-  HAL_UART_Transmit(&huart3,
-      (uint8_t*)"Buscando LCD I2C...\r\n",
-      sizeof("Buscando LCD I2C...\r\n") - 1,
-      100);
-
-  for (uint8_t direccion = 3; direccion < 120; direccion++)
-  {
-      if (HAL_I2C_IsDeviceReady(&hi2c1,
-              direccion << 1, 1, 20) == HAL_OK)
-      {
-          int longitud = snprintf(mensajeLCD,
-              sizeof(mensajeLCD),
-              "Dispositivo I2C: 0x%02X\r\n",
-              direccion);
-
-          if (longitud > 0 && longitud < sizeof(mensajeLCD))
-          {
-              HAL_UART_Transmit(&huart3,
-                  (uint8_t*)mensajeLCD,
-                  longitud, 100);
-          }
-      }
-  }
-
   /* Configuracion de la pantalla LCD 16x2 */
   LCD_I2C_Config_t lcd = {
       .hi2c = &hi2c1,
@@ -220,36 +343,35 @@ int main(void)
 
   /* Servos grandes */
   SERVO_InitAt(&servoBase, &htim1,
-               TIM_CHANNEL_1, 1000, 2000, 90.0f);
+               TIM_CHANNEL_1, 500, 2500, 90.0f);
 
   SERVO_InitAt(&servoHombro, &htim1,
-               TIM_CHANNEL_2, 1000, 2000, 90.0f);
+               TIM_CHANNEL_2, 500, 2500, 180.0f);
 
   SERVO_InitAt(&servoCodo, &htim1,
-               TIM_CHANNEL_3, 1000, 2000, 90.0f);
+               TIM_CHANNEL_3, 500, 2500, 180.0f);
 
   /* SG90 de la muñeca */
-  SERVO_InitAt(&servoMuneca, &htim4,
-               TIM_CHANNEL_3, 650, 2350, 90.0f);
+  SERVO_InitAt(&servoMuñeca, &htim4,
+               TIM_CHANNEL_3, 650, 2350, 0.0f);
 
   /* SG90 de la pinza */
   SERVO_InitAt(&servoPinza, &htim4,
                TIM_CHANNEL_4, 600, 2350, 90.0f);
 
-  /* Limites de prueba */
-  SERVO_SetLimits(&servoBase, 75.0f, 105.0f);
-  SERVO_SetLimits(&servoMuneca, 0.0f, 180.0f);
-  SERVO_SetLimits(&servoPinza, 0.0f, 180.0f);
 
-  inicioPruebaServo = HAL_GetTick();
-
-
+  /* Limites iniciales de las articulaciones */
+  SERVO_SetLimits(&servoBase, 0.0f, 180.0f);
+  SERVO_SetLimits(&servoHombro, 0.0f, 180.0f);
+  SERVO_SetLimits(&servoCodo, 0.0f, 180.0f);
+  SERVO_SetLimits(&servoMuñeca, 0.0f, 180.0f);
+  SERVO_SetLimits(&servoPinza, 10.0f, 170.0f);
 
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  while (1)
+while (1)
   {
     /* USER CODE END WHILE */
 
@@ -398,38 +520,15 @@ int main(void)
 	      LCD_I2C_Print(linea);
 	  }
 
-
+	  /* Control del brazo desde el guante */
+	  ControlarBrazo();
 	  /* Actualizar los cinco servomotores */
 	  SERVO_Update(&servoBase);
 	  SERVO_Update(&servoHombro);
 	  SERVO_Update(&servoCodo);
-	  SERVO_Update(&servoMuneca);
+	  SERVO_Update(&servoMuñeca);
 	  SERVO_Update(&servoPinza);
-
-	  /* Prueba de los dos SG90 */
-	  if (HAL_GetTick() - inicioPruebaServo >= 3000)
-	  {
-	      inicioPruebaServo = HAL_GetTick();
-
-	      if (pruebaServoRealizada == 0)
-	      {
-	          SERVO_SetAngle(&servoMuneca, 180.0f);
-	          SERVO_SetAngle(&servoPinza, 180.0f);
-
-	          pruebaServoRealizada = 1;
-	      }
-	      else
-	      {
-	          SERVO_SetAngle(&servoMuneca, 0.0f);
-	          SERVO_SetAngle(&servoPinza, 0.0f);
-
-	          pruebaServoRealizada = 0;
-	      }
-	  }
-
-
-
-	  }
+ }
 
 
 

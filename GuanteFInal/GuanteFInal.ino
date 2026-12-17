@@ -11,7 +11,7 @@ BluetoothSerial SerialBT;
 // Pines de los sensores flex
 const int pinIndice = 32;
 const int pinMedio  = 33;
-const int pinPulgar = 34;
+const int pinAnular = 34;
 
 // Umbrales en milivoltios
 const int umbralActivacion = 1000;
@@ -20,12 +20,13 @@ const int umbralDesactivacion = 1200;
 // Estados de los dedos
 bool indiceFlexionado = false;
 bool medioFlexionado = false;
-bool pulgarFlexionado = false;
+bool anularFlexionado = false;
 
 // Variables del MPU6050
 float anguloX = 0;
 float anguloY = 0;
 float anguloZ = 0;
+float velocidadZ = 0;
 
 float referenciaX = 0;
 float referenciaY = 0;
@@ -148,7 +149,7 @@ void setup()
 
     analogSetPinAttenuation(pinIndice, ADC_11db);
     analogSetPinAttenuation(pinMedio, ADC_11db);
-    analogSetPinAttenuation(pinPulgar, ADC_11db);
+    analogSetPinAttenuation(pinAnular, ADC_11db);
 
     // Bluetooth en modo maestro
     SerialBT.disableSSP();
@@ -217,13 +218,14 @@ void loop()
         anguloY = alpha * (anguloY + gy * dt)
                 + (1 - alpha) * accY;
 
-        // Integracion del eje Z
+        /* Velocidad de giro del eje Z */
         if (fabs(gz) < 0.5)
         {
             gz = 0;
         }
 
-        anguloZ += gz * dt;
+        velocidadZ = gz;
+
     }
 
 
@@ -234,7 +236,7 @@ void loop()
 
         int tensionIndice = leerSensor(pinIndice);
         int tensionMedio = leerSensor(pinMedio);
-        int tensionPulgar = leerSensor(pinPulgar);
+        int tensionAnular = leerSensor(pinAnular);
 
         indiceFlexionado = detectarFlexion(
             tensionIndice, indiceFlexionado);
@@ -242,13 +244,17 @@ void loop()
         medioFlexionado = detectarFlexion(
             tensionMedio, medioFlexionado);
 
-        pulgarFlexionado = detectarFlexion(
-            tensionPulgar, pulgarFlexionado);
+        
+        /* Umbral individual del anular */
+        if (tensionAnular <= 700)
+            anularFlexionado = true;
+        else if (tensionAnular >= 900)
+            anularFlexionado = false;
 
-        // Angulos relativos
+        /* Datos del MPU6050 */
         float x = anguloX - referenciaX;
         float y = anguloY - referenciaY;
-        float z = anguloZ;
+        float z = velocidadZ;
 
         // Trama completa
         char trama[90];
@@ -258,7 +264,7 @@ void loop()
                  x, y, z,
                  indiceFlexionado ? 1 : 0,
                  medioFlexionado ? 1 : 0,
-                 pulgarFlexionado ? 1 : 0);
+                 anularFlexionado ? 1 : 0);
 
         // Mostrar en monitor serie
         Serial.print(trama);
