@@ -23,11 +23,11 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "bt_STM32.h"
-#include <stdio.h>
 #include "lcd_i2c_STM32.h"
+#include "control_brazo.h"
+
+#include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
-#include "servo_STM32.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -38,33 +38,6 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 
-/* Parametros de control del brazo */
-
-// Tiempos
-#define PERIODO_CONTROL_MS       50
-#define TIEMPO_SIN_DATOS_MS     500
-
-// Inclinacion de la mano
-#define UMBRAL_INCLINACION       20
-#define UMBRAL_RAPIDO_XY        40
-#define MARGEN_EJES              8
-
-// Control del eje Z
-#define MARGEN_INCLINACION_Z     30
-#define UMBRAL_Z_LENTO          25 				/* Sensibilidad  */
-#define UMBRAL_Z_RAPIDO         60
-
-// Velocidad de los servomotores
-#define PASO_BASE                1
-#define PASO_HOMBRO              1
-#define PASO_CODO_LENTO          1
-#define PASO_CODO_RAPIDO         2
-#define PASO_Z_LENTO             2
-#define PASO_Z_RAPIDO            3
-
-/* Posiciones de la pinza */
-#define PINZA_CERRADA  62.0f
-#define PINZA_ABIERTA 170.0f
 
 /* USER CODE END PD */
 
@@ -104,6 +77,7 @@ uint8_t angulosRecibidos = 0;
 uint32_t ultimaPantalla = 0;
 
 /* Estados: 0=esperando, 1=conectado, 2=mostrando angulos, 3=perdido */
+
 uint8_t estadoPantalla = 0;
 
 uint32_t ultimoDatoValido = 0;
@@ -115,22 +89,6 @@ uint8_t cantidadPuntos = 0;
 uint8_t indiceCerrado = 0;
 uint8_t medioCerrado  = 0;
 uint8_t anularCerrado = 0;
-
-/* Servomotores del brazo robotico */
-Servo_t servoBase;
-Servo_t servoHombro;
-Servo_t servoCodo;
-Servo_t servoMuñeca;
-Servo_t servoPinza;
-
-/* Posiciones de las articulaciones */
-int posicionBase = 90;
-int posicionHombro = 180;
-int posicionCodo = 180;
-int posicionMuñeca = 0;
-
-/* Variables para el control del brazo */
-uint32_t ultimoControl = 0;
 
 /* USER CODE END PV */
 
@@ -151,122 +109,6 @@ static void MX_TIM4_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-/* Limitar el recorrido de un servomotor */
-static int LimitarAngulo(int angulo, int minimo, int maximo)
-{
-    if (angulo < minimo)
-        return minimo;
-
-    if (angulo > maximo)
-        return maximo;
-
-    return angulo;
-}
-
-/* Calcular la velocidad segun la inclinacion */
-static int CalcularPaso(int angulo)
-{
-    if (angulo > UMBRAL_RAPIDO_XY)
-        return PASO_CODO_RAPIDO;
-
-    if (angulo > UMBRAL_INCLINACION)
-        return PASO_CODO_LENTO;
-
-    if (angulo < -UMBRAL_RAPIDO_XY)
-        return -PASO_CODO_RAPIDO;
-
-    if (angulo < -UMBRAL_INCLINACION)
-        return -PASO_CODO_LENTO;
-
-    return 0;
-}
-
-
-/* Procesamiento de los datos y control del brazo */
-static void ControlarBrazo(void)
-{
-    uint32_t ahora = HAL_GetTick();
-
-    /* Actualizar cada 50 ms */
-    if (ahora - ultimoControl < PERIODO_CONTROL_MS)
-        return;
-
-    ultimoControl = ahora;
-
-    /* Detener el control si no llegan datos */
-    if (!angulosRecibidos ||
-        ahora - ultimoDatoValido > TIEMPO_SIN_DATOS_MS)
-    {
-        return;
-    }
-
-    /* Control de la base con indice y medio */
-    if (indiceCerrado && !medioCerrado)
-        posicionBase -= PASO_BASE;
-
-    else if (medioCerrado && !indiceCerrado)
-        posicionBase += PASO_BASE;
-
-    /* Hombro y codo: seleccionar el eje predominante */
-    int absolutoX = abs(angX);
-    int absolutoY = abs(angY);
-
-    if (absolutoX > UMBRAL_INCLINACION &&
-        absolutoX >= absolutoY + MARGEN_EJES)
-    {
-        posicionCodo -= CalcularPaso(angX);
-    }
-
-    else if (absolutoY > UMBRAL_INCLINACION &&
-             absolutoY >= absolutoX + MARGEN_EJES)
-    {
-        if (angY > UMBRAL_INCLINACION)
-            posicionHombro -= PASO_HOMBRO;
-        else if (angY < -UMBRAL_INCLINACION)
-            posicionHombro += PASO_HOMBRO;
-    }
-
-
-
-    /* Control de la muñeca mediante el giro Z */
-    if (abs(angX) <= MARGEN_INCLINACION_Z &&
-        abs(angY) <= MARGEN_INCLINACION_Z)
-    {
-        if (angZ >= UMBRAL_Z_RAPIDO)
-            posicionMuñeca += PASO_Z_RAPIDO;
-
-        else if (angZ >= UMBRAL_Z_LENTO)
-            posicionMuñeca += PASO_Z_LENTO;
-
-        else if (angZ <= -UMBRAL_Z_RAPIDO)
-            posicionMuñeca -= PASO_Z_RAPIDO;
-
-        else if (angZ <= -UMBRAL_Z_LENTO)
-            posicionMuñeca -= PASO_Z_LENTO;
-    }
-
-
-    /* Limitar los movimientos */
-    posicionBase = LimitarAngulo(posicionBase, 0, 180);
-    posicionHombro = LimitarAngulo(posicionHombro, 0, 180);
-    posicionCodo = LimitarAngulo(posicionCodo, 0, 180);
-    posicionMuñeca = LimitarAngulo(posicionMuñeca, 0, 180);
-
-
-    /* Actualizar las posiciones de los servos */
-    SERVO_SetAngle(&servoBase, posicionBase);
-    SERVO_SetAngle(&servoHombro, posicionHombro);
-    SERVO_SetAngle(&servoCodo, posicionCodo);
-    SERVO_SetAngle(&servoMuñeca, posicionMuñeca);
-
-
-    /* Pinza: abrir o cerrar con el anular */
-    if (anularCerrado)
-        SERVO_SetAngle(&servoPinza, PINZA_CERRADA);
-    else
-        SERVO_SetAngle(&servoPinza, PINZA_ABIERTA);
-
-}
 
 /* USER CODE END 0 */
 
@@ -314,13 +156,6 @@ int main(void)
       Error_Handler();
   }
 
-  char mensaje[] = "STM32 lista para recibir\r\n";
-
-  HAL_UART_Transmit(&huart3,
-                    (uint8_t*)mensaje,
-                    sizeof(mensaje) - 1,
-                    100);
-
   /* Configuracion de la pantalla LCD 16x2 */
   LCD_I2C_Config_t lcd = {
       .hi2c = &hi2c1,
@@ -330,42 +165,17 @@ int main(void)
 
   /* Inicializar LCD */
   LCD_I2C_Init(&lcd);
+
   /* Escribir en la primera fila */
   LCD_I2C_SetCursor(0, 0);
   LCD_I2C_Print(" Conectando con ");
 
   /* Escribir en la segunda fila */
   LCD_I2C_SetCursor(1, 0);
-  LCD_I2C_Print("  el guante  ");
+  LCD_I2C_Print("  El Guante  ");
 
-
-  /* Inicializacion de los cinco servomotores */
-
-  /* Servos grandes */
-  SERVO_InitAt(&servoBase, &htim1,
-               TIM_CHANNEL_1, 500, 2500, 90.0f);
-
-  SERVO_InitAt(&servoHombro, &htim1,
-               TIM_CHANNEL_2, 500, 2500, 180.0f);
-
-  SERVO_InitAt(&servoCodo, &htim1,
-               TIM_CHANNEL_3, 500, 2500, 180.0f);
-
-  /* SG90 de la muñeca */
-  SERVO_InitAt(&servoMuñeca, &htim4,
-               TIM_CHANNEL_3, 650, 2350, 0.0f);
-
-  /* SG90 de la pinza */
-  SERVO_InitAt(&servoPinza, &htim4,
-               TIM_CHANNEL_4, 600, 2350, 90.0f);
-
-
-  /* Limites iniciales de las articulaciones */
-  SERVO_SetLimits(&servoBase, 0.0f, 180.0f);
-  SERVO_SetLimits(&servoHombro, 0.0f, 180.0f);
-  SERVO_SetLimits(&servoCodo, 0.0f, 180.0f);
-  SERVO_SetLimits(&servoMuñeca, 0.0f, 180.0f);
-  SERVO_SetLimits(&servoPinza, 10.0f, 170.0f);
+  /* Inicializar el brazo robotico */
+  ControlBrazo_Init(&htim1, &htim4);
 
   /* USER CODE END 2 */
 
@@ -385,14 +195,10 @@ while (1)
 	  {
 	      uint8_t dato = (uint8_t)caracterBT;
 
-	      // Seguimos mostrando los datos en el terminal
-	      HAL_UART_Transmit(&huart3, &dato, 1, 100);
-
 	      if (dato == '\n')
 	      {
 	          tramaAngulos[indiceAngulos] = '\0';
 	          indiceAngulos = 0;
-
 
 	          if (tramaAngulos[0] == 'M' &&
 	              tramaAngulos[1] == ',')
@@ -427,10 +233,10 @@ while (1)
 	                      inicioMensaje = HAL_GetTick();
 
 	                      LCD_I2C_SetCursor(0, 0);
-	                      LCD_I2C_Print("Conexion        ");
+	                      LCD_I2C_Print("    Conexion    ");
 
 	                      LCD_I2C_SetCursor(1, 0);
-	                      LCD_I2C_Print("establecida!    ");
+	                      LCD_I2C_Print("  Establecida!  ");
 	                  }
 	              }
 	          }
@@ -457,7 +263,7 @@ while (1)
 	  {
 	      ultimaAnimacion = ahora;
 
-	      char lineaEspera[17] = "  el guante     ";
+	      char lineaEspera[17] = "  El Guante     ";
 
 	      for (uint8_t i = 0; i < cantidadPuntos; i++)
 	      {
@@ -486,7 +292,7 @@ while (1)
 	      angulosRecibidos = 0;
 
 	      LCD_I2C_SetCursor(0, 0);
-	      LCD_I2C_Print("Conexion perdida");
+	      LCD_I2C_Print("Conexion Perdida");
 
 	      LCD_I2C_SetCursor(1, 0);
 	      LCD_I2C_Print("Reconectando... ");
@@ -520,14 +326,25 @@ while (1)
 	      LCD_I2C_Print(linea);
 	  }
 
-	  /* Control del brazo desde el guante */
-	  ControlarBrazo();
-	  /* Actualizar los cinco servomotores */
-	  SERVO_Update(&servoBase);
-	  SERVO_Update(&servoHombro);
-	  SERVO_Update(&servoCodo);
-	  SERVO_Update(&servoMuñeca);
-	  SERVO_Update(&servoPinza);
+
+	  /* Preparar los datos recibidos del guante */
+	  DatosGuante_t datosGuante = {
+	      .angX = angX,
+	      .angY = angY,
+	      .angZ = angZ,
+	      .indiceCerrado = indiceCerrado,
+	      .medioCerrado = medioCerrado,
+	      .anularCerrado = anularCerrado
+	  };
+
+	  /* Controlar el brazo robotico */
+	  ControlBrazo_Procesar(&datosGuante,
+	                       angulosRecibidos,
+	                       ultimoDatoValido);
+
+	  /* Actualizar los servomotores */
+	  ControlBrazo_Update();
+
  }
 
 
